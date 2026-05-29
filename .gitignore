@@ -1,0 +1,19 @@
+# Données GBIF — jamais commitées
+data/raw/
+data/processed/
+
+# Outputs générés
+outputs/
+
+# Credentials
+.env
+.env.example
+
+# Python
+__pycache__/
+*.parquet
+.venv/
+*.egg-info/
+dist/
+
+CLAUDE.md
