@@ -1,6 +1,6 @@
 """Point d'entrée CLI : python -m odonata_pipeline
 
-Enchaîne collect → clean → quality → export → mapping et affiche
+Enchaîne collect → clean → quality → enrich → export → mapping et affiche
 un résumé tabulaire à la fin.
 """
 import logging
@@ -20,6 +20,7 @@ from odonata_pipeline.config import load_config
 from odonata_pipeline.collect import fetch_occurrences
 from odonata_pipeline.clean import run_cleaning_pipeline
 from odonata_pipeline.quality import run_quality_checks
+from odonata_pipeline.enrich import run_enrichment
 from odonata_pipeline.export import export_dwc_archive
 from odonata_pipeline.mapping import render_density_map, render_heatmap
 
@@ -63,31 +64,34 @@ def main() -> int:
     n_dropped = n_raw - n_clean
 
     # --- Qualité ---
-    logger.info("Étape 3/5 — Contrôle qualité")
+    logger.info("Étape 3/6 — Contrôle qualité")
     quality_df, report = run_quality_checks(clean_df, config, quality_path)
 
+    # --- Enrichissement OSM (conditionnel) ---
+    logger.info("Étape 4/6 — Enrichissement spatial OSM")
+    enriched_df, enrich_report = run_enrichment(quality_df, config)
+
     # --- Export DwC-A ---
-    logger.info("Étape 4/5 — Export Darwin Core Archive")
-    zip_path = export_dwc_archive(quality_df, export_dir)
+    logger.info("Étape 5/6 — Export Darwin Core Archive")
+    zip_path = export_dwc_archive(enriched_df, export_dir)
 
     # --- Cartographie ---
-    logger.info("Étape 5/5 — Cartographie")
+    logger.info("Étape 6/6 — Cartographie")
     try:
-        map_path = render_density_map(quality_df, map_png)
+        map_path = render_density_map(enriched_df, map_png)
     except FileNotFoundError as exc:
         logger.warning("Carte choroplèthe ignorée : %s", exc)
         map_path = None
 
-    html_path = render_heatmap(quality_df, heatmap_html)
+    html_path = render_heatmap(enriched_df, heatmap_html)
 
     elapsed = time.perf_counter() - t0
 
     # --- Résumé ---
     score = report["score_distribution"]
-    print("\n" + "=" * 52)
-    print("  RÉSUMÉ DU PIPELINE")
-    print("=" * 52)
-    _print_summary([
+    enrich_enabled = bool(config.get("enrichment", {}).get("enabled", False))
+
+    summary_rows: list[tuple[str, str]] = [
         ("Durée totale",            f"{elapsed:.1f} s"),
         ("Occurrences collectées",  f"{n_raw:,}"),
         ("Après nettoyage",         f"{n_clean:,} (−{n_dropped:,})"),
@@ -97,10 +101,31 @@ def main() -> int:
         ("Score moyen / médiane",   f"{score['mean']:.1f} / {score['median']:.0f}"),
         ("Score min",               f"{score['min']}"),
         ("% score > 80",            f"{score['pct_above_80']:.1f}%"),
+    ]
+
+    if enrich_enabled and enrich_report:
+        summary_rows += [
+            ("Sans eau à proximité", (
+                f"{enrich_report['flagged_no_water']:,}"
+                f" ({enrich_report['flagged_pct']:.1f}%)"
+                f" — rayon {enrich_report['radius_m']:.0f}m"
+            )),
+            ("  tuiles OSM",         str(enrich_report["tiles_fetched"])),
+            ("  entités eau OSM",    f"{enrich_report['water_features_found']:,}"),
+        ]
+    else:
+        summary_rows.append(("Enrichissement OSM", "désactivé"))
+
+    summary_rows += [
         ("Archive DwC-A",           str(zip_path.name)),
         ("Carte PNG",               str(map_path.name) if map_path else "—"),
         ("Heatmap HTML",            str(html_path.name)),
-    ])
+    ]
+
+    print("\n" + "=" * 52)
+    print("  RÉSUMÉ DU PIPELINE")
+    print("=" * 52)
+    _print_summary(summary_rows)
     print()
     return 0
 

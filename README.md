@@ -3,7 +3,7 @@
 Pipeline Python de collecte, nettoyage, contrôle qualité et export des occurrences
 d'**Odonates de France** (libellules & demoiselles) issues de l'API GBIF.
 
-![pytest](https://img.shields.io/badge/tests-148%20passed-brightgreen)
+![pytest](https://img.shields.io/badge/tests-188%20passed-brightgreen)
 ![python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![licence](https://img.shields.io/badge/licence-MIT-lightgrey)
 
@@ -19,9 +19,11 @@ API GBIF
                     └─→ clean.parquet
                           └─→ quality.py      run_quality_checks()
                                 └─→ quality.parquet
-                                      ├─→ export.py    export_dwc_archive()  →  .zip (DwC-A)
-                                      └─→ mapping.py   render_density_map()  →  .png
-                                                        render_heatmap()      →  .html
+                                      └─→ enrich.py    run_enrichment()
+                                            └─→ enriched.parquet
+                                                  ├─→ export.py    export_dwc_archive()  →  .zip (DwC-A)
+                                                  └─→ mapping.py   render_density_map()  →  .png
+                                                                    render_heatmap()      →  .html
 ```
 
 ---
@@ -44,6 +46,8 @@ Exécution sur 15 000 occurrences GBIF · Odonata · France métropolitaine · m
 | Occurrences avec score > 80 | 99,0 % |
 | Colonnes Darwin Core exportées | 24 |
 | Départements couverts (carte) | 96 / 96 |
+| Tronçons BD TOPO IGN récupérés | 25 455 |
+| Occurrences sans eau à 500m | 8 819 (58,8 %) |
 
 ### Carte de densité par département
 
@@ -95,6 +99,28 @@ dur dans le code source.
 
 ---
 
+## Enrichissement spatial IGN
+
+Après le contrôle qualité, chaque occurrence est croisée avec le réseau
+hydrographique de la **BD TOPO IGN** via le WFS Géoplateforme.
+
+| Paramètre | Valeur |
+|---|---|
+| Source | WFS IGN Géoplateforme (`data.geopf.fr`) |
+| Couche | `BDTOPO_V3:cours_d_eau` |
+| Méthode | Buffer 500 m en Lambert-93 (EPSG:2154), jointure spatiale `gpd.sjoin()` |
+| Flag ajouté | `HABITAT_NO_WATER_NEARBY` (pénalité −20) |
+
+**Note honnête sur le taux de 58,8 % :** la couche `cours_d_eau` de la BD TOPO
+représente le réseau hydrographique linéaire (rivières, ruisseaux, canaux).
+Les plans d'eau et les zones humides ne sont pas inclus dans cette couche — une
+occurrence à 600 m d'un étang ne serait pas flaggée par la couche linéaire.
+Ce taux élevé reflète les limites de la couche utilisée, pas une anomalie
+biologique généralisée. Une version future pourrait intégrer `BDTOPO_V3:plan_d_eau`
+pour réduire les faux positifs.
+
+---
+
 ## Structure du projet
 
 ```
@@ -103,6 +129,7 @@ src/odonata_pipeline/
 ├── collect.py      API GBIF → Parquet brut
 ├── clean.py        déduplication, types, filtres
 ├── quality.py      flags SINP + score 0-100
+├── enrich.py       enrichissement spatial IGN BDTOPO (WFS)
 ├── export.py       Darwin Core Archive (.zip)
 └── mapping.py      carte choroplèthe + heatmap folium
 ```
@@ -115,4 +142,4 @@ src/odonata_pipeline/
 pytest --cov=odonata_pipeline --cov-report=term-missing
 ```
 
-148 tests · couverture globale 81 % · aucun appel réseau réel (pygbif mocké).
+188 tests · couverture globale 75 % · aucun appel réseau réel (pygbif et WFS IGN mockés).

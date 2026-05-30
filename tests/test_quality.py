@@ -14,6 +14,7 @@ from odonata_pipeline.quality import (
     COORDINATE_UNCERTAINTY_MISSING,
     DATE_MONTH_MISSING,
     DATE_YEAR_INVALID,
+    HABITAT_NO_WATER_NEARBY,
     _SCORE_PENALTIES,
     compute_quality_score,
     flag_suspicious_coordinates,
@@ -67,6 +68,7 @@ class TestFlagConstants:
             COORDINATE_UNCERTAINTY_HIGH,
             DATE_YEAR_INVALID,
             DATE_MONTH_MISSING,
+            HABITAT_NO_WATER_NEARBY,
         }
         assert set(ALL_FLAGS) == expected
 
@@ -204,7 +206,8 @@ class TestRunQualityChecksFlags:
         df, _ = run_quality_checks(sample_raw_df, minimal_config, tmp_path / "q.parquet")
         row = df[df["gbifID"] == 1].iloc[0]
         for flag in ALL_FLAGS:
-            assert not row[flag], f"flag {flag} inattendu sur la ligne de référence"
+            if flag in row.index:  # HABITAT_NO_WATER_NEARBY is set by run_enrichment, not here
+                assert not row[flag], f"flag {flag} inattendu sur la ligne de référence"
 
 
 # ---------------------------------------------------------------------------

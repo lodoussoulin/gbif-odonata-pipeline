@@ -44,3 +44,12 @@ paths:
   quality: data/processed/odonata_quality.parquet
   map_density: outputs/maps/density_france.html
   dwc_export: outputs/exports/odonata_france_dwc.zip
+
+enrichment:
+  enabled: true
+  wfs_url: "https://data.geopf.fr/wfs/ows"
+  layer: "BDTOPO_V3:cours_d_eau"
+  habitat_radius_m: 500
+  tile_size_deg: 2.0
+  wfs_timeout: 30
+  wfs_sleep: 1.0
