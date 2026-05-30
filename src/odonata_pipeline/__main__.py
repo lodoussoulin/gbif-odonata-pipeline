@@ -20,9 +20,14 @@ from odonata_pipeline.config import load_config
 from odonata_pipeline.collect import fetch_occurrences
 from odonata_pipeline.clean import run_cleaning_pipeline
 from odonata_pipeline.quality import run_quality_checks
-from odonata_pipeline.enrich import run_enrichment
+from odonata_pipeline.enrich import run_enrichment, fetch_all_water
 from odonata_pipeline.export import export_dwc_archive
-from odonata_pipeline.mapping import render_density_map, render_heatmap
+from odonata_pipeline.mapping import (
+    render_density_map,
+    render_heatmap,
+    render_water_heatmap,
+    render_water_flag_choropleth,
+)
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -77,6 +82,8 @@ def main() -> int:
 
     # --- Cartographie ---
     logger.info("Étape 6/6 — Cartographie")
+    maps_dir = _PROJECT_ROOT / "outputs" / "maps"
+
     try:
         map_path = render_density_map(enriched_df, map_png)
     except FileNotFoundError as exc:
@@ -84,6 +91,29 @@ def main() -> int:
         map_path = None
 
     html_path = render_heatmap(enriched_df, heatmap_html)
+
+    water_html_path: Path | None = None
+    water_flag_path: Path | None = None
+    if enrich_enabled and enrich_report:
+        # Fetch water bodies for map overlay (already done inside run_enrichment,
+        # but not returned — fetched again here to keep run_enrichment's interface stable)
+        try:
+            water_gdf = fetch_all_water(enriched_df, config)
+            water_html_path = render_water_heatmap(
+                enriched_df,
+                water_gdf,
+                maps_dir / "water_heatmap.html",
+            )
+        except Exception as exc:
+            logger.warning("Heatmap eau ignorée : %s", exc)
+
+        try:
+            water_flag_path = render_water_flag_choropleth(
+                enriched_df,
+                maps_dir / "water_flag.png",
+            )
+        except FileNotFoundError as exc:
+            logger.warning("Carte choroplèthe flag eau ignorée : %s", exc)
 
     elapsed = time.perf_counter() - t0
 
@@ -120,6 +150,8 @@ def main() -> int:
         ("Archive DwC-A",           str(zip_path.name)),
         ("Carte PNG",               str(map_path.name) if map_path else "—"),
         ("Heatmap HTML",            str(html_path.name)),
+        ("Heatmap eau HTML",        str(water_html_path.name) if water_html_path else "—"),
+        ("Carte flag eau PNG",      str(water_flag_path.name) if water_flag_path else "—"),
     ]
 
     print("\n" + "=" * 52)

@@ -8,12 +8,17 @@ import pandas as pd
 import pytest
 from shapely.geometry import Polygon
 
+from shapely.geometry import LineString
+
 from odonata_pipeline.mapping import (
     _count_by_department,
     _filter_valid_coords,
+    _flag_pct_by_department,
     _load_departments,
     render_density_map,
     render_heatmap,
+    render_water_flag_choropleth,
+    render_water_heatmap,
 )
 
 
@@ -322,3 +327,234 @@ class TestRenderHeatmap:
             with patch("folium.plugins.HeatMap"):
                 render_heatmap(simple_points_df, out)
         mock_instance.save.assert_called_once_with(str(out))
+
+
+# ---------------------------------------------------------------------------
+# 6. render_water_heatmap
+# ---------------------------------------------------------------------------
+
+@pytest.fixture()
+def water_gdf_lines() -> gpd.GeoDataFrame:
+    """GeoDataFrame minimal avec un tronçon de cours d'eau près de Paris."""
+    line = LineString([(2.29, 48.85), (2.30, 48.86), (2.31, 48.87)])
+    return gpd.GeoDataFrame(
+        {"featureId": ["cours_d_eau.1"]},
+        geometry=[line],
+        crs="EPSG:4326",
+    )
+
+
+@pytest.fixture()
+def enriched_df() -> pd.DataFrame:
+    """DataFrame avec colonne HABITAT_NO_WATER_NEARBY."""
+    return pd.DataFrame({
+        "gbifID": [1, 2, 3],
+        "species": ["Anax imperator"] * 3,
+        "decimalLatitude":  [48.86, 48.90, 43.30],
+        "decimalLongitude": [2.30,  2.35,  5.20],
+        "HABITAT_NO_WATER_NEARBY": [False, True, True],
+    })
+
+
+def _mock_folium_map():
+    """Retourne un context manager qui patche folium.Map + plugins + GeoJson."""
+    return patch.multiple(
+        "folium",
+        Map=MagicMock(return_value=MagicMock()),
+        FeatureGroup=MagicMock(return_value=MagicMock()),
+        GeoJson=MagicMock(return_value=MagicMock()),
+        LayerControl=MagicMock(return_value=MagicMock()),
+    )
+
+
+class TestRenderWaterHeatmap:
+
+    def test_returns_path(self, enriched_df, water_gdf_lines, tmp_path):
+        out = tmp_path / "water_heatmap.html"
+        with patch("folium.Map", return_value=MagicMock()):
+            with patch("folium.FeatureGroup", return_value=MagicMock()):
+                with patch("folium.plugins.HeatMap", return_value=MagicMock()):
+                    with patch("folium.GeoJson", return_value=MagicMock()):
+                        with patch("folium.LayerControl", return_value=MagicMock()):
+                            result = render_water_heatmap(enriched_df, water_gdf_lines, out)
+        assert isinstance(result, Path)
+
+    def test_returns_correct_path(self, enriched_df, water_gdf_lines, tmp_path):
+        out = tmp_path / "water_heatmap.html"
+        with patch("folium.Map", return_value=MagicMock()):
+            with patch("folium.FeatureGroup", return_value=MagicMock()):
+                with patch("folium.plugins.HeatMap", return_value=MagicMock()):
+                    with patch("folium.GeoJson", return_value=MagicMock()):
+                        with patch("folium.LayerControl", return_value=MagicMock()):
+                            result = render_water_heatmap(enriched_df, water_gdf_lines, out)
+        assert result == out
+
+    def test_output_dir_created(self, enriched_df, water_gdf_lines, tmp_path):
+        out = tmp_path / "maps" / "water_heatmap.html"
+        with patch("folium.Map", return_value=MagicMock()):
+            with patch("folium.FeatureGroup", return_value=MagicMock()):
+                with patch("folium.plugins.HeatMap", return_value=MagicMock()):
+                    with patch("folium.GeoJson", return_value=MagicMock()):
+                        with patch("folium.LayerControl", return_value=MagicMock()):
+                            render_water_heatmap(enriched_df, water_gdf_lines, out)
+        assert out.parent.is_dir()
+
+    def test_map_saved_to_output_path(self, enriched_df, water_gdf_lines, tmp_path):
+        out = tmp_path / "water_heatmap.html"
+        mock_m = MagicMock()
+        with patch("folium.Map", return_value=mock_m):
+            with patch("folium.FeatureGroup", return_value=MagicMock()):
+                with patch("folium.plugins.HeatMap", return_value=MagicMock()):
+                    with patch("folium.GeoJson", return_value=MagicMock()):
+                        with patch("folium.LayerControl", return_value=MagicMock()):
+                            render_water_heatmap(enriched_df, water_gdf_lines, out)
+        mock_m.save.assert_called_once_with(str(out))
+
+    def test_heatmap_layer_added(self, enriched_df, water_gdf_lines, tmp_path):
+        out = tmp_path / "water_heatmap.html"
+        with patch("folium.Map", return_value=MagicMock()):
+            with patch("folium.FeatureGroup", return_value=MagicMock()):
+                with patch("folium.plugins.HeatMap") as mock_heat:
+                    mock_heat.return_value = MagicMock()
+                    with patch("folium.GeoJson", return_value=MagicMock()):
+                        with patch("folium.LayerControl", return_value=MagicMock()):
+                            render_water_heatmap(enriched_df, water_gdf_lines, out)
+        mock_heat.assert_called_once()
+
+    def test_geojson_layer_added_when_water_present(self, enriched_df, water_gdf_lines, tmp_path):
+        out = tmp_path / "water_heatmap.html"
+        with patch("folium.Map", return_value=MagicMock()):
+            with patch("folium.FeatureGroup", return_value=MagicMock()):
+                with patch("folium.plugins.HeatMap", return_value=MagicMock()):
+                    with patch("folium.GeoJson") as mock_geojson:
+                        mock_geojson.return_value = MagicMock()
+                        with patch("folium.LayerControl", return_value=MagicMock()):
+                            render_water_heatmap(enriched_df, water_gdf_lines, out)
+        mock_geojson.assert_called_once()
+
+    def test_empty_df_does_not_crash(self, water_gdf_lines, tmp_path):
+        empty = pd.DataFrame({
+            "decimalLatitude": pd.Series([], dtype=float),
+            "decimalLongitude": pd.Series([], dtype=float),
+        })
+        out = tmp_path / "water_heatmap.html"
+        with patch("folium.Map", return_value=MagicMock()):
+            with patch("folium.FeatureGroup", return_value=MagicMock()):
+                with patch("folium.plugins.HeatMap", return_value=MagicMock()):
+                    with patch("folium.GeoJson", return_value=MagicMock()):
+                        with patch("folium.LayerControl", return_value=MagicMock()):
+                            render_water_heatmap(empty, water_gdf_lines, out)
+
+    def test_empty_water_gdf_does_not_crash(self, enriched_df, tmp_path):
+        empty_water = gpd.GeoDataFrame(
+            {"featureId": pd.Series([], dtype=str)},
+            geometry=gpd.GeoSeries([], crs="EPSG:4326"),
+        )
+        out = tmp_path / "water_heatmap.html"
+        with patch("folium.Map", return_value=MagicMock()):
+            with patch("folium.FeatureGroup", return_value=MagicMock()):
+                with patch("folium.plugins.HeatMap", return_value=MagicMock()):
+                    with patch("folium.GeoJson") as mock_geojson:
+                        with patch("folium.LayerControl", return_value=MagicMock()):
+                            render_water_heatmap(enriched_df, empty_water, out)
+        mock_geojson.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# 7. render_water_flag_choropleth + _flag_pct_by_department
+# ---------------------------------------------------------------------------
+
+class TestFlagPctByDepartment:
+
+    def test_has_required_columns(self, enriched_df, dept_geojson):
+        depts = _load_departments(dept_geojson)
+        result = _flag_pct_by_department(enriched_df, depts)
+        assert {"total", "n_flagged", "pct_flagged"}.issubset(result.columns)
+
+    def test_total_matches_occurrences_per_dept(self, enriched_df, dept_geojson):
+        depts = _load_departments(dept_geojson)
+        result = _flag_pct_by_department(enriched_df, depts)
+        assert result["total"].sum() == len(enriched_df)
+
+    def test_pct_nan_for_dept_without_occurrences(self, dept_geojson):
+        """Un département sans observation a pct_flagged=NaN."""
+        df = pd.DataFrame({
+            "decimalLatitude": [48.86],
+            "decimalLongitude": [2.30],
+            "HABITAT_NO_WATER_NEARBY": [True],
+        })
+        depts = _load_departments(dept_geojson)
+        result = _flag_pct_by_department(df, depts)
+        bdr_row = result[result["nom"] == "Bouches-du-Rhône"]
+        import math
+        assert math.isnan(bdr_row["pct_flagged"].iloc[0])
+
+    def test_missing_flag_column_treated_as_zero(self, dept_geojson):
+        """Colonne HABITAT_NO_WATER_NEARBY absente → n_flagged=0, pct_flagged=0."""
+        df = pd.DataFrame({
+            "decimalLatitude": [48.86, 48.90],
+            "decimalLongitude": [2.30,  2.35],
+        })
+        depts = _load_departments(dept_geojson)
+        result = _flag_pct_by_department(df, depts)
+        paris = result[result["nom"] == "Paris"]
+        assert paris["n_flagged"].iloc[0] == 0
+
+    def test_empty_df_returns_all_nan_pct(self, dept_geojson):
+        depts = _load_departments(dept_geojson)
+        result = _flag_pct_by_department(pd.DataFrame({
+            "decimalLatitude": pd.Series([], dtype=float),
+            "decimalLongitude": pd.Series([], dtype=float),
+        }), depts)
+        assert result["pct_flagged"].isna().all()
+
+
+class TestRenderWaterFlagChoropleth:
+
+    def test_returns_path(self, enriched_df, dept_geojson, tmp_path):
+        out = tmp_path / "water_flag.png"
+        with patch("odonata_pipeline.mapping._save_water_flag_choropleth"):
+            result = render_water_flag_choropleth(enriched_df, out, shapefile_path=dept_geojson)
+        assert isinstance(result, Path)
+
+    def test_returns_correct_path(self, enriched_df, dept_geojson, tmp_path):
+        out = tmp_path / "water_flag.png"
+        with patch("odonata_pipeline.mapping._save_water_flag_choropleth"):
+            result = render_water_flag_choropleth(enriched_df, out, shapefile_path=dept_geojson)
+        assert result == out
+
+    def test_output_dir_created(self, enriched_df, dept_geojson, tmp_path):
+        out = tmp_path / "maps" / "water_flag.png"
+        with patch("odonata_pipeline.mapping._save_water_flag_choropleth"):
+            render_water_flag_choropleth(enriched_df, out, shapefile_path=dept_geojson)
+        assert out.parent.is_dir()
+
+    def test_save_called_once(self, enriched_df, dept_geojson, tmp_path):
+        out = tmp_path / "water_flag.png"
+        with patch("odonata_pipeline.mapping._save_water_flag_choropleth") as mock_save:
+            render_water_flag_choropleth(enriched_df, out, shapefile_path=dept_geojson)
+        mock_save.assert_called_once()
+
+    def test_empty_df_does_not_crash(self, dept_geojson, tmp_path):
+        empty = pd.DataFrame({
+            "decimalLatitude": pd.Series([], dtype=float),
+            "decimalLongitude": pd.Series([], dtype=float),
+        })
+        out = tmp_path / "water_flag.png"
+        with patch("odonata_pipeline.mapping._save_water_flag_choropleth"):
+            render_water_flag_choropleth(empty, out, shapefile_path=dept_geojson)
+
+    def test_missing_flag_column_does_not_crash(self, dept_geojson, tmp_path):
+        """La colonne HABITAT_NO_WATER_NEARBY peut être absente."""
+        df = pd.DataFrame({
+            "decimalLatitude": [48.86],
+            "decimalLongitude": [2.30],
+        })
+        out = tmp_path / "water_flag.png"
+        with patch("odonata_pipeline.mapping._save_water_flag_choropleth"):
+            render_water_flag_choropleth(df, out, shapefile_path=dept_geojson)
+
+    def test_raises_when_shapefile_missing(self, enriched_df, tmp_path):
+        out = tmp_path / "water_flag.png"
+        with pytest.raises(FileNotFoundError):
+            render_water_flag_choropleth(enriched_df, out, shapefile_path=tmp_path / "no.geojson")
