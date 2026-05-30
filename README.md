@@ -121,6 +121,19 @@ pour réduire les faux positifs.
 
 ---
 
+## Carte : taux d'occurrences sans cours d'eau à 500m
+
+![Taux d'occurrences sans cours d'eau à 500m par département](docs/flag_water_choropleth.png)
+
+Les départements clairs (façades atlantique et nord) correspondent aux zones à forte
+densité hydrographique où les Odonates sont observés à proximité immédiate du réseau
+hydrographique. Les zones foncées (Massif Central, Alpes) reflètent une dispersion
+plus importante des observations par rapport au réseau BD TOPO — soit des milieux
+humides diffus peu représentés dans la couche linéaire `cours_d_eau`, soit des
+observations en altitude ou en milieu ouvert plus éloignées des cours d'eau cartographiés.
+
+---
+
 ## Structure du projet
 
 ```

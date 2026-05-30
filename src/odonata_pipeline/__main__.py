@@ -140,8 +140,10 @@ def main() -> int:
                 f" ({enrich_report['flagged_pct']:.1f}%)"
                 f" — rayon {enrich_report['radius_m']:.0f}m"
             )),
-            ("  tuiles OSM",         str(enrich_report["tiles_fetched"])),
-            ("  entités eau OSM",    f"{enrich_report['water_features_found']:,}"),
+            ("  tuiles IGN",             str(enrich_report["tiles_fetched"])),
+            ("  cours d'eau (lignes)",   f"{enrich_report['water_features_cours_eau']:,}"),
+            ("  surfaces hydro (poly)",  f"{enrich_report['water_features_surfaces']:,}"),
+            ("  total entités eau",      f"{enrich_report['water_features_total']:,}"),
         ]
     else:
         summary_rows.append(("Enrichissement OSM", "désactivé"))

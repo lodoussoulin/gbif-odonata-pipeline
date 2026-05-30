@@ -52,11 +52,10 @@ def build_tiles(bbox: dict, tile_size_deg: float) -> list[dict]:
 def fetch_water_bodies(bbox: dict, config: dict) -> gpd.GeoDataFrame:
     """Fetch IGN BDTOPO water features for a single bounding box tile.
 
-    Builds WFS GetFeature parameters from ``config["enrichment"]``, issues a
-    GET request to the IGN Géoplateforme WFS endpoint, and parses the GeoJSON
-    response (applying :func:`shapely.validation.make_valid` on each geometry).
-
-    One retry is attempted after *_RETRY_SLEEP* seconds on network failure.
+    Queries all layers listed in ``config["enrichment"]["layers"]`` in
+    sequence via :func:`_fetch_single_layer`, then merges and deduplicates
+    the results by ``featureId``. Each returned feature carries a ``layer``
+    column identifying its source.
 
     Args:
         bbox: Tile bounds with keys ``min_lat``, ``max_lat``, ``min_lon``,
@@ -64,30 +63,25 @@ def fetch_water_bodies(bbox: dict, config: dict) -> gpd.GeoDataFrame:
         config: Pipeline configuration dict.
 
     Returns:
-        GeoDataFrame with columns ``featureId`` and ``geometry`` (CRS=EPSG:4326).
-        Returns an empty GeoDataFrame on persistent failure.
+        GeoDataFrame with columns ``featureId``, ``layer``, and ``geometry``
+        (CRS=EPSG:4326). Returns an empty GeoDataFrame when all layers fail.
     """
     cfg = config["enrichment"]
-    url = cfg["wfs_url"]
-    timeout = cfg["wfs_timeout"]
-    params = _build_wfs_params(bbox, cfg["layer"])
+    layers: list[str] = cfg["layers"]
 
-    data: dict | None = None
-    for attempt in range(2):
-        try:
-            resp = requests.get(url, params=params, timeout=timeout)
-            resp.raise_for_status()
-            data = resp.json()
-            break
-        except (requests.exceptions.RequestException, ValueError) as exc:
-            if attempt == 0:
-                logger.warning("WFS request failed (attempt 1), retrying : %s", exc)
-                time.sleep(_RETRY_SLEEP)
-            else:
-                logger.error("WFS request failed after retry : %s", exc)
-                return _empty_water_gdf()
+    frames: list[gpd.GeoDataFrame] = []
+    for layer in layers:
+        logger.debug("Requête WFS couche %s", layer)
+        gdf = _fetch_single_layer(bbox, cfg, layer)
+        if not gdf.empty:
+            frames.append(gdf)
 
-    return _parse_wfs_response(data or {})
+    if not frames:
+        return _empty_water_gdf()
+
+    merged = pd.concat(frames, ignore_index=True)
+    merged = merged.drop_duplicates(subset=["featureId"]).copy()
+    return gpd.GeoDataFrame(merged, geometry="geometry", crs="EPSG:4326")
 
 
 def fetch_all_water(df: pd.DataFrame, config: dict) -> gpd.GeoDataFrame:
@@ -268,9 +262,22 @@ def run_enrichment(
     else:
         n_tiles = 0
 
+    layers = cfg.get("layers", [])
+    ce_layer = layers[0] if len(layers) > 0 else ""
+    surf_layer = layers[1] if len(layers) > 1 else ""
+    if not water_gdf.empty and "layer" in water_gdf.columns:
+        layer_counts = water_gdf["layer"].value_counts()
+        n_cours_eau = int(layer_counts.get(ce_layer, 0))
+        n_surfaces = int(layer_counts.get(surf_layer, 0))
+    else:
+        n_cours_eau = 0
+        n_surfaces = 0
+
     report = {
         "tiles_fetched": n_tiles,
-        "water_features_found": len(water_gdf),
+        "water_features_cours_eau": n_cours_eau,
+        "water_features_surfaces": n_surfaces,
+        "water_features_total": len(water_gdf),
         "flagged_no_water": n_flagged,
         "flagged_pct": round(n_flagged / n_total * 100, 1) if n_total else 0.0,
         "radius_m": radius_m,
@@ -293,6 +300,41 @@ def run_enrichment(
 # ---------------------------------------------------------------------------
 # Private helpers
 # ---------------------------------------------------------------------------
+
+def _fetch_single_layer(bbox: dict, cfg: dict, layer: str) -> gpd.GeoDataFrame:
+    """Fetch one WFS layer for a tile with one retry on failure.
+
+    Returns a GeoDataFrame with ``featureId``, ``layer``, and ``geometry``
+    columns. Returns an empty GeoDataFrame on persistent failure.
+    """
+    url = cfg["wfs_url"]
+    timeout = cfg["wfs_timeout"]
+    params = _build_wfs_params(bbox, layer)
+
+    data: dict | None = None
+    for attempt in range(2):
+        try:
+            resp = requests.get(url, params=params, timeout=timeout)
+            resp.raise_for_status()
+            data = resp.json()
+            break
+        except (requests.exceptions.RequestException, ValueError) as exc:
+            if attempt == 0:
+                logger.warning(
+                    "WFS request failed for %s (attempt 1), retrying : %s", layer, exc
+                )
+                time.sleep(_RETRY_SLEEP)
+            else:
+                logger.error(
+                    "WFS request failed for %s after retry : %s", layer, exc
+                )
+                return _empty_water_gdf()
+
+    gdf = _parse_wfs_response(data or {})
+    if not gdf.empty:
+        gdf["layer"] = layer
+    return gdf
+
 
 def _build_wfs_params(bbox: dict, layer: str) -> dict:
     bbox_str = (

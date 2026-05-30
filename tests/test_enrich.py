@@ -35,7 +35,10 @@ def enrichment_config() -> dict:
         "enrichment": {
             "enabled": True,
             "wfs_url": "https://data.geopf.fr/wfs/ows",
-            "layer": "BDTOPO_V3:cours_d_eau",
+            "layers": [
+                "BDTOPO_V3:cours_d_eau",
+                "BDTOPO_V3:surface_hydrographique",
+            ],
             "habitat_radius_m": 500,
             "tile_size_deg": 1.0,
             "wfs_timeout": 30,
@@ -68,6 +71,37 @@ def minimal_wfs_response() -> MagicMock:
             }
         ],
     }
+    return m
+
+
+@pytest.fixture()
+def surface_wfs_response() -> MagicMock:
+    """Mock requests.get response — GeoJSON FeatureCollection with 1 Polygon (surface hydro)."""
+    m = MagicMock()
+    m.json.return_value = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "id": "surface_hydrographique.2001",
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[2.28, 48.84], [2.32, 48.84],
+                                     [2.32, 48.88], [2.28, 48.88],
+                                     [2.28, 48.84]]],
+                },
+                "properties": {"nature": "Lac"},
+            }
+        ],
+    }
+    return m
+
+
+@pytest.fixture()
+def empty_wfs_response() -> MagicMock:
+    """Mock requests.get response — empty FeatureCollection."""
+    m = MagicMock()
+    m.json.return_value = {"type": "FeatureCollection", "features": []}
     return m
 
 
@@ -153,71 +187,151 @@ class TestBuildTiles:
 # ---------------------------------------------------------------------------
 
 class TestFetchWaterBodies:
+    """Tests de fetch_water_bodies avec 2 couches (une réponse mock par couche)."""
 
-    def test_returns_geodataframe(self, enrichment_config, minimal_wfs_response):
+    def test_returns_geodataframe(self, enrichment_config, minimal_wfs_response, empty_wfs_response):
         bbox = {"min_lat": 48.8, "max_lat": 48.9, "min_lon": 2.2, "max_lon": 2.4}
-        with patch("requests.get", return_value=minimal_wfs_response):
+        with patch("requests.get", side_effect=[minimal_wfs_response, empty_wfs_response]):
             result = fetch_water_bodies(bbox, enrichment_config)
         assert isinstance(result, gpd.GeoDataFrame)
 
-    def test_returns_crs_wgs84(self, enrichment_config, minimal_wfs_response):
+    def test_returns_crs_wgs84(self, enrichment_config, minimal_wfs_response, empty_wfs_response):
         bbox = {"min_lat": 48.8, "max_lat": 48.9, "min_lon": 2.2, "max_lon": 2.4}
-        with patch("requests.get", return_value=minimal_wfs_response):
+        with patch("requests.get", side_effect=[minimal_wfs_response, empty_wfs_response]):
             result = fetch_water_bodies(bbox, enrichment_config)
         assert result.crs.to_epsg() == 4326
 
-    def test_has_feature_id_column(self, enrichment_config, minimal_wfs_response):
+    def test_has_feature_id_column(self, enrichment_config, minimal_wfs_response, empty_wfs_response):
         bbox = {"min_lat": 48.8, "max_lat": 48.9, "min_lon": 2.2, "max_lon": 2.4}
-        with patch("requests.get", return_value=minimal_wfs_response):
+        with patch("requests.get", side_effect=[minimal_wfs_response, empty_wfs_response]):
             result = fetch_water_bodies(bbox, enrichment_config)
         assert "featureId" in result.columns
 
-    def test_linestring_parsed_from_wfs(self, enrichment_config, minimal_wfs_response):
+    def test_linestring_parsed_from_wfs(self, enrichment_config, minimal_wfs_response, empty_wfs_response):
         bbox = {"min_lat": 48.8, "max_lat": 48.9, "min_lon": 2.2, "max_lon": 2.4}
-        with patch("requests.get", return_value=minimal_wfs_response):
+        with patch("requests.get", side_effect=[minimal_wfs_response, empty_wfs_response]):
             result = fetch_water_bodies(bbox, enrichment_config)
         assert len(result) == 1
         assert result.geometry.iloc[0].geom_type == "LineString"
 
-    def test_uses_get_not_post(self, enrichment_config, minimal_wfs_response):
+    def test_uses_get_not_post(self, enrichment_config, minimal_wfs_response, empty_wfs_response):
+        """requests.get est appelé N_layers fois (une par couche), jamais requests.post."""
         bbox = {"min_lat": 48.8, "max_lat": 48.9, "min_lon": 2.2, "max_lon": 2.4}
-        with patch("requests.get", return_value=minimal_wfs_response) as mock_get:
+        n_layers = len(enrichment_config["enrichment"]["layers"])
+        with patch("requests.get", side_effect=[minimal_wfs_response, empty_wfs_response]) as mock_get:
             with patch("requests.post") as mock_post:
                 fetch_water_bodies(bbox, enrichment_config)
-        mock_get.assert_called_once()
+        assert mock_get.call_count == n_layers
         mock_post.assert_not_called()
 
-    def test_request_includes_wfs_service_param(self, enrichment_config, minimal_wfs_response):
+    def test_request_includes_wfs_service_param(self, enrichment_config, minimal_wfs_response, empty_wfs_response):
+        """Le premier appel cible la première couche de la config."""
         bbox = {"min_lat": 48.8, "max_lat": 48.9, "min_lon": 2.2, "max_lon": 2.4}
-        with patch("requests.get", return_value=minimal_wfs_response) as mock_get:
+        with patch("requests.get", side_effect=[minimal_wfs_response, empty_wfs_response]) as mock_get:
             fetch_water_bodies(bbox, enrichment_config)
-        _, kwargs = mock_get.call_args
-        assert kwargs["params"]["SERVICE"] == "WFS"
-        assert kwargs["params"]["TYPENAMES"] == enrichment_config["enrichment"]["layer"]
+        first_call_kwargs = mock_get.call_args_list[0][1]
+        assert first_call_kwargs["params"]["SERVICE"] == "WFS"
+        assert first_call_kwargs["params"]["TYPENAMES"] == enrichment_config["enrichment"]["layers"][0]
 
-    def test_network_failure_returns_empty(self, enrichment_config):
+    def test_network_failure_all_layers_returns_empty(self, enrichment_config):
+        """Échec réseau sur toutes les couches → GeoDataFrame vide."""
         bbox = {"min_lat": 48.8, "max_lat": 48.9, "min_lon": 2.2, "max_lon": 2.4}
         with patch("requests.get", side_effect=requests.exceptions.ConnectionError("timeout")):
             with patch("time.sleep"):
                 result = fetch_water_bodies(bbox, enrichment_config)
         assert result.empty
 
-    def test_retry_on_first_failure(self, enrichment_config, minimal_wfs_response):
-        """One network failure then success → returns data (not empty)."""
+    def test_retry_on_first_failure(self, enrichment_config, minimal_wfs_response, empty_wfs_response):
+        """Échec attempt 1 couche 1, succès attempt 2 → données présentes."""
         bbox = {"min_lat": 48.8, "max_lat": 48.9, "min_lon": 2.2, "max_lon": 2.4}
         with patch("requests.get", side_effect=[
             requests.exceptions.ConnectionError("first"),
-            minimal_wfs_response,
+            minimal_wfs_response,   # retry réussit pour couche 1
+            empty_wfs_response,     # couche 2 réussit (vide)
         ]):
             with patch("time.sleep"):
                 result = fetch_water_bodies(bbox, enrichment_config)
         assert len(result) == 1
 
-    def test_empty_feature_collection_returns_empty(self, enrichment_config):
-        m = MagicMock()
-        m.json.return_value = {"type": "FeatureCollection", "features": []}
+    def test_empty_all_layers_returns_empty(self, enrichment_config, empty_wfs_response):
         bbox = {"min_lat": 48.8, "max_lat": 48.9, "min_lon": 2.2, "max_lon": 2.4}
-        with patch("requests.get", return_value=m):
+        with patch("requests.get", return_value=empty_wfs_response):
+            result = fetch_water_bodies(bbox, enrichment_config)
+        assert result.empty
+
+
+# ---------------------------------------------------------------------------
+# 2b. fetch_water_bodies — comportement multi-couche
+# ---------------------------------------------------------------------------
+
+class TestFetchWaterBodiesMultiLayer:
+    """Tests ciblés sur la fusion/déduplication des deux couches IGN."""
+
+    def _make_layer_gdf(self, feature_id: str, layer: str) -> gpd.GeoDataFrame:
+        from shapely.geometry import LineString
+        geom = LineString([(2.29, 48.85), (2.31, 48.87)])
+        gdf = gpd.GeoDataFrame(
+            {"featureId": [feature_id]},
+            geometry=[geom],
+            crs="EPSG:4326",
+        )
+        gdf["layer"] = layer
+        return gdf
+
+    def _empty(self) -> gpd.GeoDataFrame:
+        return gpd.GeoDataFrame(
+            {"featureId": pd.Series([], dtype=str), "layer": pd.Series([], dtype=str)},
+            geometry=gpd.GeoSeries([], crs="EPSG:4326"),
+        )
+
+    def test_queries_each_layer_once(self, enrichment_config):
+        """_fetch_single_layer est appelé une fois par couche."""
+        bbox = {"min_lat": 48.8, "max_lat": 48.9, "min_lon": 2.2, "max_lon": 2.4}
+        with patch("odonata_pipeline.enrich._fetch_single_layer", return_value=self._empty()) as mock_f:
+            fetch_water_bodies(bbox, enrichment_config)
+        assert mock_f.call_count == len(enrichment_config["enrichment"]["layers"])
+
+    def test_features_from_both_layers_merged(self, enrichment_config):
+        """Les entités des deux couches apparaissent dans le résultat fusionné."""
+        bbox = {"min_lat": 48.8, "max_lat": 48.9, "min_lon": 2.2, "max_lon": 2.4}
+        gdf_ce = self._make_layer_gdf("cours_d_eau.1001", "BDTOPO_V3:cours_d_eau")
+        gdf_surf = self._make_layer_gdf("surface_hydro.2001", "BDTOPO_V3:surface_hydrographique")
+        with patch("odonata_pipeline.enrich._fetch_single_layer", side_effect=[gdf_ce, gdf_surf]):
+            result = fetch_water_bodies(bbox, enrichment_config)
+        assert len(result) == 2
+        assert set(result["featureId"]) == {"cours_d_eau.1001", "surface_hydro.2001"}
+
+    def test_deduplication_across_layers(self, enrichment_config):
+        """featureId identique sur les deux couches → une seule entrée dans le résultat."""
+        bbox = {"min_lat": 48.8, "max_lat": 48.9, "min_lon": 2.2, "max_lon": 2.4}
+        gdf1 = self._make_layer_gdf("feature.0001", "BDTOPO_V3:cours_d_eau")
+        gdf2 = self._make_layer_gdf("feature.0001", "BDTOPO_V3:surface_hydrographique")
+        with patch("odonata_pipeline.enrich._fetch_single_layer", side_effect=[gdf1, gdf2]):
+            result = fetch_water_bodies(bbox, enrichment_config)
+        assert len(result) == 1
+        assert result["featureId"].duplicated().sum() == 0
+
+    def test_empty_first_layer_does_not_prevent_second(self, enrichment_config):
+        """Couche 1 vide → couche 2 toujours traitée."""
+        bbox = {"min_lat": 48.8, "max_lat": 48.9, "min_lon": 2.2, "max_lon": 2.4}
+        gdf_surf = self._make_layer_gdf("surface_hydro.2001", "BDTOPO_V3:surface_hydrographique")
+        with patch("odonata_pipeline.enrich._fetch_single_layer", side_effect=[self._empty(), gdf_surf]):
+            result = fetch_water_bodies(bbox, enrichment_config)
+        assert len(result) == 1
+        assert result["featureId"].iloc[0] == "surface_hydro.2001"
+
+    def test_layer_column_present_in_result(self, enrichment_config):
+        """Le GeoDataFrame résultant a bien une colonne 'layer'."""
+        bbox = {"min_lat": 48.8, "max_lat": 48.9, "min_lon": 2.2, "max_lon": 2.4}
+        gdf_ce = self._make_layer_gdf("cours_d_eau.1001", "BDTOPO_V3:cours_d_eau")
+        with patch("odonata_pipeline.enrich._fetch_single_layer", side_effect=[gdf_ce, self._empty()]):
+            result = fetch_water_bodies(bbox, enrichment_config)
+        assert "layer" in result.columns
+        assert result["layer"].iloc[0] == "BDTOPO_V3:cours_d_eau"
+
+    def test_both_layers_empty_returns_empty_gdf(self, enrichment_config):
+        bbox = {"min_lat": 48.8, "max_lat": 48.9, "min_lon": 2.2, "max_lon": 2.4}
+        with patch("odonata_pipeline.enrich._fetch_single_layer", return_value=self._empty()):
             result = fetch_water_bodies(bbox, enrichment_config)
         assert result.empty
 
@@ -407,7 +521,10 @@ class TestRunEnrichment:
     def test_report_has_required_keys(self, points_df, water_gdf_mock, enrichment_config):
         with patch("odonata_pipeline.enrich.fetch_all_water", return_value=water_gdf_mock):
             _, report = run_enrichment(points_df, enrichment_config)
-        required = {"tiles_fetched", "water_features_found", "flagged_no_water", "flagged_pct", "radius_m"}
+        required = {
+            "tiles_fetched", "water_features_cours_eau", "water_features_surfaces",
+            "water_features_total", "flagged_no_water", "flagged_pct", "radius_m",
+        }
         assert required.issubset(report.keys())
 
     def test_report_radius_matches_config(self, points_df, water_gdf_mock, enrichment_config):
@@ -415,10 +532,10 @@ class TestRunEnrichment:
             _, report = run_enrichment(points_df, enrichment_config)
         assert report["radius_m"] == enrichment_config["enrichment"]["habitat_radius_m"]
 
-    def test_report_water_features_found(self, points_df, water_gdf_mock, enrichment_config):
+    def test_report_water_features_total(self, points_df, water_gdf_mock, enrichment_config):
         with patch("odonata_pipeline.enrich.fetch_all_water", return_value=water_gdf_mock):
             _, report = run_enrichment(points_df, enrichment_config)
-        assert report["water_features_found"] == len(water_gdf_mock)
+        assert report["water_features_total"] == len(water_gdf_mock)
 
     def test_enriched_df_has_flag_column(self, points_df, water_gdf_mock, enrichment_config):
         with patch("odonata_pipeline.enrich.fetch_all_water", return_value=water_gdf_mock):
